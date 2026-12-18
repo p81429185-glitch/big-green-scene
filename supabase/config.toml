@@ -11,3 +11,6 @@ verify_jwt = false
 
 [functions.sync-mux-status]
 verify_jwt = false
+
+[functions.get-embed-url]
+verify_jwt = false

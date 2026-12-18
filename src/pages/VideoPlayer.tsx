@@ -737,6 +737,7 @@ const VideoPlayer = () => {
         mux_status={video.mux_status}
         audio_track_path={(video as any).audio_track_path}
         aspect_ratio={video.aspect_ratio}
+        title={video.title}
       />
     </div>
   );
