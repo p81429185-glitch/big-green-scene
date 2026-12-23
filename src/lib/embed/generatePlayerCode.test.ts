@@ -131,12 +131,12 @@ describe("generatePlayerCode — struktura i fasada (F0.1, F0.2, F0.11)", () => 
 describe("generatePlayerCode — poster (F0.10)", () => {
   it("dla Mux ready używa image.mux.com z srcset i sizes", () => {
     const img = parse(gen()).root.querySelector("img.bgs-ps") as HTMLImageElement;
-    expect(img.getAttribute("src")).toBe(`https://image.mux.com/${PLAYBACK_ID}/thumbnail.webp?width=960`);
+    expect(img.getAttribute("src")).toBe(`https://image.mux.com/${PLAYBACK_ID}/thumbnail.webp?width=960&time=1`);
     const srcset = img.getAttribute("srcset") || "";
-    expect(srcset).toContain(`thumbnail.webp?width=640 640w`);
-    expect(srcset).toContain(`thumbnail.webp?width=1280 1280w`);
+    expect(srcset).toContain(`thumbnail.webp?width=640&time=1 640w`);
+    expect(srcset).toContain(`thumbnail.webp?width=1280&time=1 1280w`);
     // U9: wariant dla szerokich playerów i ekranów o dużej gęstości.
-    expect(srcset).toContain(`thumbnail.webp?width=1920 1920w`);
+    expect(srcset).toContain(`thumbnail.webp?width=1920&time=1 1920w`);
     // U9: `sizes` odpowiada typowej kolumnie treści (runtime podnosi je, gdy player jest szerszy) — bez pobierania 1280 px dla playera 800 px.
     expect(img.getAttribute("sizes")).toBe("(max-width: 800px) 100vw, 800px");
     expect(img.getAttribute("fetchpriority")).toBe("high");
@@ -148,8 +148,8 @@ describe("generatePlayerCode — poster (F0.10)", () => {
 
   it("dla 9:16 dobiera węższe warianty postera", () => {
     const img = parse(gen({ aspectRatio: "9:16" })).root.querySelector("img.bgs-ps") as HTMLImageElement;
-    expect(img.getAttribute("srcset")).toContain("width=360 360w");
-    expect(img.getAttribute("srcset")).toContain("width=1080 1080w");
+    expect(img.getAttribute("srcset")).toContain("width=360&time=1 360w");
+    expect(img.getAttribute("srcset")).toContain("width=1080&time=1 1080w");
     expect(img.getAttribute("sizes")).toBe("(max-width: 600px) 100vw, 600px");
   });
 
@@ -489,7 +489,7 @@ describe("generatePopoverCode (P25)", () => {
     expect(noThumb).not.toContain("<img");
     expect(noThumb).toContain("Kliknij, aby obejrze&#263; wideo");
     const withMux = generatePopoverCode({ ...pop, thumbnailUrl: null, muxPlaybackId: PLAYBACK_ID, muxStatus: "ready" });
-    expect(withMux).toContain(`https://image.mux.com/${PLAYBACK_ID}/thumbnail.webp?width=640`);
+    expect(withMux).toContain(`https://image.mux.com/${PLAYBACK_ID}/thumbnail.webp?width=640&amp;time=1`);
   });
 
   it("escapuje tekst linku", () => {

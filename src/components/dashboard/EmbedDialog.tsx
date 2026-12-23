@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import {
   Dialog,
   DialogContent,
@@ -31,6 +31,7 @@ import {
   MessageSquareText,
   Layers,
   Palette,
+  Target,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useBrandSettings } from "@/hooks/useBrandSettings";
@@ -42,18 +43,44 @@ import {
   newPlayerUid,
   playerAspect,
   fixedPlayerWidth,
+  playerBrandVars,
+  stripPlayerBrandVars,
 } from "@/lib/embed/generatePlayerCode";
+import { ColorPicker } from "@/components/ui/color-picker";
+import PlayerPreviewMock from "@/components/brand/PlayerPreviewMock";
+import VslSettingsPanel from "@/components/video/VslSettingsPanel";
+import { useVslSettings, validateVslSettings } from "@/hooks/useVslSettings";
+import type { VslSettings } from "@/lib/vsl/types";
+import { toHex, withAlpha } from "@/lib/color";
 
 /** Opóźnienie przeładowania podglądu po zmianie ustawień (wpisywanie szerokości nie przeładowuje iframe co znak). */
 const PREVIEW_DEBOUNCE_MS = 250;
+
+/** Wiadomości między dialogiem a ramką podglądu (postMessage — ramka jest w sandboxie bez allow-same-origin). */
+const PREVIEW_VARS_MESSAGE = "bgs-preview-vars";
+const PREVIEW_READY_MESSAGE = "bgs-preview-ready";
+
+/**
+ * Skrypt strony podglądu (nie trafia do kodu embed): przyjmuje od dialogu nowe wartości zmiennych `--bgs-*`
+ * i ustawia je na działającym playerze, więc zmiana koloru nie przeładowuje ramki (film, poster i stan zostają).
+ * Przyjmuje wiadomości tylko od okna-rodzica i tylko zmienne `--bgs-*`.
+ */
+const PREVIEW_BRIDGE_SCRIPT =
+  `<script>(function(){var v=null;function a(){if(!v)return;var l=document.querySelectorAll(".bgs-player"),i,k;` +
+  `for(i=0;i<l.length;i++)for(k in v)if(/^--bgs-[a-z]{2,3}$/.test(k))l[i].style.setProperty(k,String(v[k]));}` +
+  `addEventListener("message",function(e){var d=e.data;if(e.source!==parent||!d||d.type!=="${PREVIEW_VARS_MESSAGE}"||!d.vars)return;v=d.vars;a();});` +
+  `document.addEventListener("DOMContentLoaded",a);` +
+  `parent.postMessage({type:"${PREVIEW_READY_MESSAGE}"},"*");})();</` + `script>`;
 
 /**
  * Kopiowanie do schowka. `ready` to praca, która musi się udać PRZED skopiowaniem (zapis ustawień domeny).
  * Safari pozwala pisać do schowka tylko w geście użytkownika, więc po `await` zwykłe writeText() jest odrzucane —
  * dlatego tam, gdzie się da, schowek dostaje obietnicę (ClipboardItem) jeszcze w trakcie kliknięcia.
+ * `source` jako funkcja: tekst powstaje dopiero po `ready` (gdy zależy od tego, co `ready` wczyta).
  * Zwraca "ok", "ready-failed" (nic nie skopiowano, bo `ready` się nie udało) albo "clipboard-failed".
  */
-async function copyWhenReady(text: string, ready: Promise<void> | null): Promise<"ok" | "ready-failed" | "clipboard-failed"> {
+async function copyWhenReady(source: string | (() => string), ready: Promise<void> | null): Promise<"ok" | "ready-failed" | "clipboard-failed"> {
+  const getText = () => (typeof source === "function" ? source() : source);
   let readyFailed = false;
   const gate = (ready ?? Promise.resolve()).catch((e) => {
     readyFailed = true;
@@ -64,7 +91,7 @@ async function copyWhenReady(text: string, ready: Promise<void> | null): Promise
   const clip = navigator.clipboard;
   if (ready && clip && typeof clip.write === "function" && typeof ClipboardItem !== "undefined") {
     try {
-      const item = new ClipboardItem({ "text/plain": gate.then(() => new Blob([text], { type: "text/plain" })) });
+      const item = new ClipboardItem({ "text/plain": gate.then(() => new Blob([getText()], { type: "text/plain" })) });
       await clip.write([item]);
       return "ok";
     } catch {
@@ -79,7 +106,7 @@ async function copyWhenReady(text: string, ready: Promise<void> | null): Promise
   }
   try {
     if (!clip || typeof clip.writeText !== "function") return "clipboard-failed";
-    await clip.writeText(text);
+    await clip.writeText(getText());
     return "ok";
   } catch {
     return "clipboard-failed";
@@ -102,6 +129,10 @@ interface EmbedDialogProps {
   aspect_ratio?: string | null;
   /** Tytuł filmu — używany jako alt postera i aria-label playera w kodzie embed. */
   title?: string | null;
+  /** Długość filmu w sekundach, jeśli znana — do sprawdzania czasów w ustawieniach VSL. */
+  durationSeconds?: number | null;
+  /** Sekcja rozwinięta od razu po otwarciu. */
+  initialSection?: "vsl" | null;
 }
 
 const EmbedDialog = ({
@@ -117,6 +148,8 @@ const EmbedDialog = ({
   audio_track_path,
   aspect_ratio,
   title,
+  durationSeconds,
+  initialSection,
 }: EmbedDialogProps) => {
   const [embedTab, setEmbedTab] = useState("inline");
   const [sizeMode, setSizeMode] = useState("responsive");
@@ -150,6 +183,15 @@ const EmbedDialog = ({
   const [brandPlayBgColor, setBrandPlayBgColor] = useState("rgba(22,163,74,0.8)");
   const [brandSkipBgColor, setBrandSkipBgColor] = useState("rgba(0,0,0,0.45)");
   const [brandingOpen, setBrandingOpen] = useState(false);
+
+  const vsl = useVslSettings(videoId, open);
+  const [vslOpen, setVslOpen] = useState(false);
+  const vslActive = vsl.status === "ready" && vsl.settings.enabled;
+  useEffect(() => {
+    if (!open || initialSection !== "vsl") return;
+    setEmbedTab("inline");
+    setVslOpen(true);
+  }, [open, initialSection]);
 
   useEffect(() => {
     if (open) {
@@ -208,12 +250,12 @@ const EmbedDialog = ({
   // eslint-disable-next-line react-hooks/exhaustive-deps -- nowe id celowo tylko przy zmianie filmu
   const playerUid = useMemo(() => newPlayerUid(), [videoId]);
 
-  const [embedCode, previewCode] = useMemo(() => {
+  const [embedCode, previewCode, codeWithVsl] = useMemo(() => {
     if (isPlayerTab) {
       const audioPublicUrl = audio_track_path
         ? `${supabaseUrl}/storage/v1/object/public/audio-tracks/${audio_track_path}`
         : null;
-      const build = (skipDomainCheck: boolean) =>
+      const build = (skipDomainCheck: boolean, vslSettings: VslSettings | null, preview = false) =>
         generatePlayerCode({
           brandColor,
           brandIconColor,
@@ -236,11 +278,15 @@ const EmbedDialog = ({
           title,
           uid: playerUid,
           posterLoading: posterLazy ? "lazy" : "high",
+          // Przy wyłączonym VSL generator nie dostaje żadnych nowych pól, więc kod jest taki jak bez tej funkcji.
+          ...(vslSettings?.enabled ? { vsl: vslSettings, ...(preview ? { vslPreview: true } : {}) } : {}),
         });
-      const code = build(!restrictActive);
+      const activeVsl = vslActive ? vsl.settings : null;
+      const code = build(!restrictActive, activeVsl);
       // Podgląd działa w ramce bez domeny (srcdoc), więc bramka zawsze by go odrzuciła komunikatem
       // „Ten film nie jest dostępny na tej stronie". Pokazujemy ten sam player bez sprawdzania domeny.
-      return [code, restrictActive ? build(true) : code];
+      // Podgląd VSL dodatkowo nie wysyła analityki ani zdarzeń i nie zapamiętuje postępu.
+      return [code, restrictActive || vslActive ? build(true, activeVsl, true) : code, (late: VslSettings | null) => build(!restrictActive, late)];
     }
     if (embedTab === "popover") {
       const code = generatePopoverCode({
@@ -254,15 +300,16 @@ const EmbedDialog = ({
         responsive: popoverResponsive,
         text: popoverText,
       });
-      return [code, code];
+      return [code, code, () => code];
     }
-    return ["", ""];
+    return ["", "", () => ""];
   }, [
     isPlayerTab, embedTab, sizeMode, embedWidth, videoUrl, thumbnailUrl, videoId,
     popoverMode, popoverWidth, popoverHeight, popoverResponsive, popoverText,
     restrictActive, playerUid, posterLazy,
     brandColor, brandIconColor, brandProgressColor, brandLogoUrl, brandPlayBgColor, brandSkipBgColor,
     supabaseUrl, anonKey, mux_playback_id, mux_status, storage_path, audio_track_path, aspect_ratio, title,
+    vslActive, vsl.settings,
   ]);
 
   const sameDomains = (a: string[] | null, b: string[]) => !!a && a.length === b.length && a.every((d, i) => d === b[i]);
@@ -278,6 +325,15 @@ const EmbedDialog = ({
       toast.error("Wpisz domenę, na której film ma działać, albo odznacz „Ogranicz do domeny”.");
       return;
     }
+    if (isPlayerTab && vslActive) {
+      const vslError = Object.values(validateVslSettings(vsl.draft, durationSeconds))[0];
+      if (vslError) {
+        setEmbedTab("inline");
+        setVslOpen(true);
+        toast.error("Kod nie został skopiowany: popraw ustawienia VSL.", { description: vslError });
+        return;
+      }
+    }
     const domains = domainEntry.domains;
     // Zapis jest potrzebny tylko wtedy, gdy kopiowany kod używa bramki, a w bazie jest co innego niż w polu.
     const needSave = isPlayerTab && restrictActive && !!videoId && !sameDomains(savedDomains, domains);
@@ -290,9 +346,38 @@ const EmbedDialog = ({
           setSavedDomains(domains);
         })()
       : null;
+    // Niezapisane zmiany VSL zapisujemy razem z kopiowaniem, o ile mają wpływ na kod (VSL jest albo był włączony).
+    let vslSaveFailed = false;
+    const saveVsl =
+      isPlayerTab && vsl.dirty && (vslActive || vsl.saved.enabled)
+        ? vsl.save().then((ok) => {
+            if (ok) return;
+            vslSaveFailed = true;
+            throw new Error("Nie zapisano ustawień VSL");
+          })
+        : null;
+    // Kliknięcie, zanim wczytały się ustawienia VSL: kod powstaje dopiero po ich wczytaniu, żeby nie zgubić włączonego trybu.
+    let late: VslSettings | null = null;
+    const wasLoading = isPlayerTab && vsl.status === "loading";
+    const loadVsl = wasLoading
+      ? vsl.whenLoaded().then(async (loaded) => {
+          late = loaded?.settings ?? null;
+          if (!late?.enabled || !loaded?.dirty || (await vsl.save())) return;
+          vslSaveFailed = true;
+          throw new Error("Nie zapisano ustawień VSL");
+        })
+      : null;
+    const waits = [save, saveVsl, loadVsl].filter((p): p is Promise<void> => p !== null);
     setCopying(true);
-    const result = await copyWhenReady(embedCode, save);
+    const result = await copyWhenReady(
+      wasLoading ? () => codeWithVsl(late) : embedCode,
+      waits.length ? Promise.all(waits).then(() => {}) : null,
+    );
     setCopying(false);
+    if (result === "ready-failed" && vslSaveFailed) {
+      toast.error("Nie udało się zapisać ustawień VSL, więc kod nie został skopiowany. Spróbuj ponownie.");
+      return;
+    }
     if (result === "ready-failed") {
       toast.error("Nie udało się zapisać ograniczenia domeny, więc kod nie został skopiowany. Spróbuj ponownie.");
       return;
@@ -302,7 +387,16 @@ const EmbedDialog = ({
       toast.error(CLIPBOARD_FAILED);
       return;
     }
-    if (isPlayerTab && restrictActive) {
+    const lateVsl = late as VslSettings | null;
+    if (isPlayerTab && (wasLoading ? !lateVsl : vsl.status === "error")) {
+      toast.warning("Skopiowano kod bez trybu VSL", {
+        description: "Nie udało się wczytać ustawień VSL. Jeśli ten film ma włączony tryb VSL, wczytaj je ponownie i skopiuj kod jeszcze raz.",
+      });
+    } else if (isPlayerTab && (wasLoading ? lateVsl?.enabled : vslActive)) {
+      toast.success("Kod z trybem VSL skopiowany do schowka", {
+        description: `Wklej go na stronę zamiast poprzedniego.${restrictActive ? ` Film zadziała tylko na: ${domainsText}` : ""}`,
+      });
+    } else if (isPlayerTab && restrictActive) {
       toast.success("Kod skopiowany do schowka", { description: `Film zadziała tylko na: ${domainsText}` });
     } else {
       toast.success("Kod skopiowany do schowka");
@@ -336,11 +430,25 @@ const EmbedDialog = ({
 
   const handleBrandColorChange = (color: string) => {
     setBrandColor(color);
-    const r = parseInt(color.slice(1, 3), 16);
-    const g = parseInt(color.slice(3, 5), 16);
-    const b = parseInt(color.slice(5, 7), 16);
-    setBrandPlayBgColor(`rgba(${r},${g},${b},0.8)`);
+    // Tło przycisku play idzie za kolorem paska (można je potem zmienić osobno).
+    setBrandPlayBgColor(withAlpha(color, 0.8));
   };
+
+  const previewColors = {
+    player_color: brandColor,
+    icon_color: brandIconColor,
+    progress_color: brandProgressColor,
+    play_bg_color: brandPlayBgColor,
+    skip_bg_color: brandSkipBgColor,
+  };
+  /** Pola kolorów: `value` to bieżąca wartość, `onPick` dostaje `#rrggbb` przy każdym ruchu w próbniku. */
+  const brandColorFields = [
+    { label: "Pasek kontrolny", value: brandColor, onPick: handleBrandColorChange },
+    { label: "Ikony", value: brandIconColor, onPick: setBrandIconColor },
+    { label: "Postęp", value: brandProgressColor, onPick: setBrandProgressColor },
+    { label: "Tło play", value: brandPlayBgColor, onPick: (hex: string) => setBrandPlayBgColor(withAlpha(hex, 0.8)) },
+    { label: "Tło skip", value: brandSkipBgColor, onPick: (hex: string) => setBrandSkipBgColor(withAlpha(hex, 0.45)) },
+  ];
 
   const brandingJsx = (
     <Collapsible open={brandingOpen} onOpenChange={setBrandingOpen}>
@@ -351,49 +459,55 @@ const EmbedDialog = ({
       </CollapsibleTrigger>
       <CollapsibleContent className="space-y-3 pt-2">
         <div className="space-y-1.5">
-          <Label className="text-xs">URL logo</Label>
-          <Input value={brandLogoUrl} onChange={(e) => setBrandLogoUrl(e.target.value)} placeholder="https://example.com/logo.png" className="h-8 text-xs" />
+          <Label htmlFor="embed-brand-logo-url" className="text-xs">URL logo</Label>
+          <Input id="embed-brand-logo-url" name="embed-brand-logo-url" value={brandLogoUrl} onChange={(e) => setBrandLogoUrl(e.target.value)} placeholder="https://example.com/logo.png" className="h-8 text-xs" />
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <div className="space-y-1">
-            <Label className="text-xs">Pasek kontrolny</Label>
-            <div className="flex items-center gap-1.5">
-              <input type="color" value={brandColor} onChange={(e) => handleBrandColorChange(e.target.value)} className="w-7 h-7 rounded cursor-pointer border border-border" />
-              <span className="text-[10px] text-muted-foreground font-mono">{brandColor}</span>
+          {brandColorFields.map((field) => (
+            <div key={field.label} className="space-y-1">
+              <span className="block text-xs font-medium leading-none">{field.label}</span>
+              <ColorPicker
+                label={field.label}
+                value={field.value}
+                onChange={field.onPick}
+                preview={<PlayerPreviewMock compact colors={previewColors} logoUrl={brandLogoUrl} />}
+              >
+                <button
+                  type="button"
+                  aria-label={`Zmień kolor: ${field.label}`}
+                  className="flex min-h-[32px] w-full items-center gap-1.5 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                >
+                  <span className="w-7 h-7 shrink-0 rounded border border-border" style={{ background: field.value }} />
+                  <span className="text-[10px] text-muted-foreground font-mono truncate">{toHex(field.value)}</span>
+                </button>
+              </ColorPicker>
             </div>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs">Ikony</Label>
-            <div className="flex items-center gap-1.5">
-              <input type="color" value={brandIconColor} onChange={(e) => setBrandIconColor(e.target.value)} className="w-7 h-7 rounded cursor-pointer border border-border" />
-              <span className="text-[10px] text-muted-foreground font-mono">{brandIconColor}</span>
-            </div>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs">Postęp</Label>
-            <div className="flex items-center gap-1.5">
-              <input type="color" value={brandProgressColor} onChange={(e) => setBrandProgressColor(e.target.value)} className="w-7 h-7 rounded cursor-pointer border border-border" />
-              <span className="text-[10px] text-muted-foreground font-mono">{brandProgressColor}</span>
-            </div>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs">Tło play</Label>
-            <div className="flex items-center gap-1.5">
-              <input type="color" value={brandColor} onChange={(e) => { const c = e.target.value; const r = parseInt(c.slice(1,3),16); const g = parseInt(c.slice(3,5),16); const b = parseInt(c.slice(5,7),16); setBrandPlayBgColor(`rgba(${r},${g},${b},0.8)`); }} className="w-7 h-7 rounded cursor-pointer border border-border" />
-              <span className="text-[10px] text-muted-foreground font-mono truncate">{brandPlayBgColor}</span>
-            </div>
-          </div>
-          <div className="space-y-1">
-            <Label className="text-xs">Tło skip</Label>
-            <div className="flex items-center gap-1.5">
-              <input type="color" value={brandSkipBgColor.startsWith("rgba") ? "#000000" : brandSkipBgColor} onChange={(e) => { const c = e.target.value; const r = parseInt(c.slice(1,3),16); const g = parseInt(c.slice(3,5),16); const b = parseInt(c.slice(5,7),16); setBrandSkipBgColor(`rgba(${r},${g},${b},0.45)`); }} className="w-7 h-7 rounded cursor-pointer border border-border" />
-              <span className="text-[10px] text-muted-foreground font-mono truncate">{brandSkipBgColor}</span>
-            </div>
-          </div>
+          ))}
         </div>
       </CollapsibleContent>
     </Collapsible>
   );
+
+  const vslJsx = videoId ? (
+    <Collapsible open={vslOpen} onOpenChange={setVslOpen}>
+      <CollapsibleTrigger className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors w-full py-2">
+        {vslOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+        <Target className="h-4 w-4" />
+        VSL (film sprzedażowy)
+        {vslActive && <span className="ml-auto text-xs text-primary">Włączony</span>}
+      </CollapsibleTrigger>
+      <CollapsibleContent className="pt-2">
+        <VslSettingsPanel vsl={vsl} durationSeconds={durationSeconds} />
+      </CollapsibleContent>
+    </Collapsible>
+  ) : null;
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next && vsl.dirty) {
+      toast.info("Zmiany VSL nie są jeszcze zapisane", { description: "Otwórz ponownie „Osadź” i kliknij „Zapisz”." });
+    }
+    onOpenChange(next);
+  };
 
   const sizeOptionsJsx = (
     <div className="space-y-2">
@@ -550,6 +664,8 @@ const EmbedDialog = ({
     if (embedTab === "inline") {
       return (
         <div className="space-y-3">
+          {vslJsx}
+          {vslJsx && <Separator />}
           {brandingJsx}
           <Separator />
           {sizeOptionsJsx}
@@ -625,16 +741,81 @@ const EmbedDialog = ({
     return null;
   };
 
-  // Podgląd przeładowuje się chwilę po ostatniej zmianie (nie po każdym wpisanym znaku).
+  // ── Podgląd ──
+  // Zmiana układu (rozmiar, zakładka, logo…) przeładowuje ramkę chwilę po ostatniej zmianie (nie po każdym wpisanym znaku).
+  // Zmiana samych kolorów NIE przeładowuje ramki: dialog wysyła nowe wartości zmiennych `--bgs-*` do działającego playera,
+  // więc podgląd przemalowuje się w trakcie wybierania koloru (bez migotania, film i poster zostają na miejscu).
   const [shownPreview, setShownPreview] = useState(previewCode);
+  const latestPreview = useRef(previewCode);
+  latestPreview.current = previewCode;
+  const previewStructure = useMemo(() => stripPlayerBrandVars(previewCode), [previewCode]);
+  const shownStructure = useMemo(() => stripPlayerBrandVars(shownPreview), [shownPreview]);
   useEffect(() => {
-    const timer = setTimeout(() => setShownPreview(previewCode), PREVIEW_DEBOUNCE_MS);
+    // Różnica tylko w kolorach (albo żadna) — ramka zostaje.
+    if (previewStructure === shownStructure) return;
+    const timer = setTimeout(() => setShownPreview(latestPreview.current), PREVIEW_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [previewCode]);
+  }, [previewStructure, shownStructure]);
+
+  const brandVars = useMemo(
+    () =>
+      Object.fromEntries(
+        playerBrandVars({ brandColor, brandIconColor, brandProgressColor, brandPlayBgColor, brandSkipBgColor }),
+      ),
+    [brandColor, brandIconColor, brandProgressColor, brandPlayBgColor, brandSkipBgColor],
+  );
+  const latestBrandVars = useRef(brandVars);
+  latestBrandVars.current = brandVars;
+
+  const previewFrame = useRef<HTMLIFrameElement | null>(null);
+  /** Dokument w ramce zgłosił gotowość do przyjmowania kolorów (po każdym przeładowaniu zgłasza się od nowa). */
+  const previewReady = useRef(false);
+  const setPreviewFrame = useCallback((frame: HTMLIFrameElement | null) => {
+    previewFrame.current = frame;
+    previewReady.current = false;
+  }, []);
+
+  const sendBrandVars = useCallback(() => {
+    // Ramka ma nieprzezroczyste pochodzenie (sandbox), więc adresatem musi być "*"; w wiadomości są wyłącznie kolory.
+    previewFrame.current?.contentWindow?.postMessage({ type: PREVIEW_VARS_MESSAGE, vars: latestBrandVars.current }, "*");
+  }, []);
+  const handlePreviewReady = useCallback(() => {
+    previewReady.current = true;
+    sendBrandVars();
+  }, [sendBrandVars]);
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const frame = previewFrame.current;
+      if (!frame || e.source !== frame.contentWindow || e.data?.type !== PREVIEW_READY_MESSAGE) return;
+      handlePreviewReady();
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [handlePreviewReady]);
+
+  useEffect(() => {
+    if (previewFrame.current && previewReady.current) {
+      sendBrandVars();
+    } else {
+      // Ramki nie ma (widok kodu, zamknięty dialog) albo jeszcze się ładuje — kolory trafią do niej razem z dokumentem.
+      setShownPreview(latestPreview.current);
+    }
+  }, [brandVars, sendBrandVars]);
 
   const previewSrcDoc = useMemo(() => {
-    return `<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f5f5f5;font-family:sans-serif;padding:20px;box-sizing:border-box;}body>div{width:100%;max-width:800px;}</style></head><body>${shownPreview}</body></html>`;
+    return `<!DOCTYPE html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f5f5f5;font-family:sans-serif;padding:20px;box-sizing:border-box;}body>div{width:100%;max-width:800px;}</style>${PREVIEW_BRIDGE_SCRIPT}</head><body>${shownPreview}</body></html>`;
   }, [shownPreview]);
+  // Nowy dokument w ramce zaczyna od kolorów ze swojego kodu i sam zgłosi gotowość.
+  // Layout effect: flaga musi opaść, zanim nowy dokument zdąży się zgłosić.
+  useLayoutEffect(() => {
+    previewReady.current = false;
+  }, [previewSrcDoc]);
+  // Gdy ramki nie widać (widok kodu, zamknięty dialog), jej kod jest od razu uaktualniany —
+  // po powrocie podgląd startuje w bieżących kolorach, bez mignięcia poprzednich.
+  useEffect(() => {
+    if (showCode || !open) setShownPreview(latestPreview.current);
+  }, [showCode, open]);
 
   const rightColumnContent = () => {
     if (showCode) {
@@ -663,6 +844,8 @@ const EmbedDialog = ({
           </div>
           {/* Bez allow-same-origin: kod podglądu nie ma dostępu do sesji i danych panelu. */}
           <iframe
+            ref={setPreviewFrame}
+            onLoad={handlePreviewReady}
             sandbox="allow-scripts"
             allowFullScreen
             srcDoc={previewSrcDoc}
@@ -681,7 +864,7 @@ const EmbedDialog = ({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-6xl h-[90vh] flex flex-col p-0 gap-0">
         {/* Header */}
         <div className="px-6 pt-5 pb-3 space-y-2 shrink-0">
@@ -697,8 +880,8 @@ const EmbedDialog = ({
 
         {/* Tabs header */}
         <Tabs value={embedTab} onValueChange={setEmbedTab} className="flex-1 flex flex-col min-h-0">
-          <div className="px-6 shrink-0">
-            <TabsList className="w-full bg-transparent border-b border-border rounded-none h-auto p-0 gap-0">
+          <div className="px-6 shrink-0 max-md:overflow-x-auto">
+            <TabsList className="w-full max-md:w-max bg-transparent border-b border-border rounded-none h-auto p-0 gap-0">
               <TabsTrigger value="inline" className="rounded-none border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:bg-transparent data-[state=active]:shadow-none px-4 py-2 text-sm">
                 <Monitor className="h-4 w-4 mr-1.5" />Inline
               </TabsTrigger>
@@ -718,14 +901,15 @@ const EmbedDialog = ({
           </div>
 
           {/* Two-column body */}
-          <div className="flex-1 min-h-0 grid grid-cols-5 gap-0">
+          {/* Na telefonie kolumny są jedna pod drugą i przewijają się razem. */}
+          <div className="flex-1 min-h-0 grid grid-cols-5 gap-0 max-md:block max-md:overflow-y-auto">
             {/* Left: settings */}
-            <div className="col-span-2 border-r border-border overflow-y-auto p-4">
+            <div className="col-span-2 border-r border-border overflow-y-auto p-4 max-md:border-r-0 max-md:border-b max-md:overflow-visible">
               {leftColumnContent()}
             </div>
 
             {/* Right: live preview / code */}
-            <div className="col-span-3 p-4 flex flex-col min-h-0">
+            <div className="col-span-3 p-4 flex flex-col min-h-0 max-md:h-[360px]">
               {rightColumnContent()}
             </div>
           </div>

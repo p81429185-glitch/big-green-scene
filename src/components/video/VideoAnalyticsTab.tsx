@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Card } from "@/components/ui/card";
 import { Play, Users, TrendingUp, Calendar } from "lucide-react";
+import VslAnalytics from "./VslAnalytics";
 
 interface VideoAnalyticsTabProps {
   videoId: string;
@@ -77,6 +78,7 @@ const VideoAnalyticsTab = ({ videoId, video }: VideoAnalyticsTabProps) => {
           </Card>
         ))}
       </div>
+      <VslAnalytics videoId={videoId} />
     </div>
   );
 };

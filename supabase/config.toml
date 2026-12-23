@@ -14,3 +14,6 @@ verify_jwt = false
 
 [functions.get-embed-url]
 verify_jwt = false
+
+[functions.vsl-track]
+verify_jwt = false

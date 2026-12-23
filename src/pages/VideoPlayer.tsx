@@ -5,7 +5,7 @@ import BrandedVideoPlayer, { BrandedVideoPlayerHandle } from "@/components/video
 import {
   ArrowLeft, HardDrive, Calendar, Play, MoreHorizontal, Code, Share2,
   Scissors, Settings, BarChart3, Pencil, FileVideo, MessageSquare,
-  FileText, ExternalLink, BookOpen, AlertCircle, Loader2, RefreshCw, Music, Monitor,
+  FileText, ExternalLink, BookOpen, AlertCircle, Loader2, RefreshCw, Music, Monitor, Target,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -369,6 +369,9 @@ const VideoPlayer = () => {
   const [loading, setLoading] = useState(true);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [embedOpen, setEmbedOpen] = useState(false);
+  const [embedSection, setEmbedSection] = useState<"vsl" | null>(null);
+  const [durationSeconds, setDurationSeconds] = useState<number | null>(null);
+  const playerBoxRef = useRef<HTMLDivElement>(null);
   const [transcription, setTranscription] = useState<string | null>(null);
   const [subtitlesSrt, setSubtitlesSrt] = useState<string | null>(null);
   const [activeActionTab, setActiveActionTab] = useState<ActionTabId | null>(null);
@@ -471,6 +474,14 @@ const VideoPlayer = () => {
     toast.success("Link skopiowany do schowka");
   };
 
+  const openEmbed = (section: "vsl" | null) => {
+    // Długości filmu nie ma w bazie — bierzemy ją z playera, jeśli zdążył ją poznać.
+    const duration = playerBoxRef.current?.querySelector("video")?.duration;
+    setDurationSeconds(duration && Number.isFinite(duration) ? duration : null);
+    setEmbedSection(section);
+    setEmbedOpen(true);
+  };
+
   const handleSeek = (seconds: number) => {
     playerRef.current?.seek(seconds);
   };
@@ -530,7 +541,7 @@ const VideoPlayer = () => {
             <Button variant="ghost" size="icon">
               <MoreHorizontal className="h-5 w-5" />
             </Button>
-            <Button variant="default" size="sm" onClick={() => setEmbedOpen(true)}>
+            <Button variant="default" size="sm" onClick={() => openEmbed(null)}>
               <Code className="h-4 w-4 mr-1.5" />
               Osadź
             </Button>
@@ -574,7 +585,7 @@ const VideoPlayer = () => {
         {/* Two-column layout */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left: video player */}
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2" ref={playerBoxRef}>
             <VideoLoadingWrapper
               src={videoUrl}
               poster={video.thumbnail_url || undefined}
@@ -594,7 +605,11 @@ const VideoPlayer = () => {
               }
               aspectRatio={video.aspect_ratio || "16:9"}
             />
-            <Button variant="outline" className="w-full mt-3" asChild>
+            <Button variant="outline" className="w-full mt-3" onClick={() => openEmbed("vsl")}>
+              <Target className="h-4 w-4 mr-1.5" />
+              Ustaw tryb VSL (film sprzedażowy)
+            </Button>
+            <Button variant="outline" className="w-full mt-2" asChild>
               <a href="https://notebooklm.google.com/" target="_blank" rel="noopener noreferrer">
                 <ExternalLink className="h-4 w-4 mr-1.5" />
                 Otwórz w NotebookLM
@@ -738,6 +753,8 @@ const VideoPlayer = () => {
         audio_track_path={(video as any).audio_track_path}
         aspect_ratio={video.aspect_ratio}
         title={video.title}
+        durationSeconds={durationSeconds}
+        initialSection={embedSection}
       />
     </div>
   );

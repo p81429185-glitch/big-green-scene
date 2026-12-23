@@ -99,3 +99,38 @@
   50% { transform: translateX(200%); }
   100% { transform: translateX(-100%); }
 }
+
+/* Suwak odcienia w próbniku koloru (src/components/ui/color-picker.tsx): przezroczysty tor nad tęczą, okrągły uchwyt. */
+.color-picker-hue::-webkit-slider-runnable-track {
+  height: 12px;
+  background: transparent;
+}
+.color-picker-hue::-moz-range-track {
+  height: 12px;
+  background: transparent;
+}
+.color-picker-hue::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -3px;
+  border-radius: 9999px;
+  border: 2px solid #fff;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+.color-picker-hue::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid #fff;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+.color-picker-hue:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 0 4px hsl(var(--ring) / 0.6);
+}
+.color-picker-hue:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 0 4px hsl(var(--ring) / 0.6);
+}

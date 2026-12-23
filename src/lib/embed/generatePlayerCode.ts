@@ -1,4 +1,7 @@
+import type { VslSettings } from "@/lib/vsl/types";
 import { PLAYER_RUNTIME } from "./playerRuntime";
+import { VSL_RUNTIME } from "./vslRuntime";
+import { buildVslParts } from "./vslSnippet";
 
 /**
  * Generator samodzielnego snippetu HTML+CSS+JS playera, wklejanego przez klientów
@@ -88,6 +91,10 @@ export interface PlayerCodeOptions {
    * "lazy" — `loading="lazy"`: player daleko poniżej pierwszego ekranu, poster nie konkuruje z zasobami strony (U9).
    */
   posterLoading?: "high" | "lazy";
+  /** Tryb VSL. Brak albo `enabled: false` = snippet identyczny co do bajtu z wersją bez VSL. */
+  vsl?: VslSettings | null;
+  /** Podgląd w panelu: VSL działa, ale bez analityki, zdarzeń dla strony i localStorage. */
+  vslPreview?: boolean;
 }
 
 /** Escapuje tekst do użycia w treści i atrybutach HTML; znaki spoza ASCII jako encje (snippet jest czystym ASCII). */
@@ -172,9 +179,13 @@ function isMuxReady(playbackId?: string | null, status?: string | null): playbac
   return !!playbackId && status === "ready" && !!encodeSegment(playbackId);
 }
 
-/** Miniatura z Mux Image API w zadanej szerokości (zachowuje proporcje filmu). */
+/**
+ * Miniatura z Mux Image API w zadanej szerokości (zachowuje proporcje filmu).
+ * `time=1` — ten sam kadr co miniatura w aplikacji (useVideoStore: 1. sekunda);
+ * bez tego Mux bierze środek filmu i przed startem widać „inną scenę".
+ */
 export function muxPosterUrl(playbackId: string, width: number): string {
-  return `${MUX_IMAGE_HOST}/${encodeSegment(playbackId)}/thumbnail.webp?width=${width}`;
+  return `${MUX_IMAGE_HOST}/${encodeSegment(playbackId)}/thumbnail.webp?width=${width}&time=1`;
 }
 
 /**
@@ -368,6 +379,41 @@ function svgStroke(body: string, size: number): string {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${body}</svg>`;
 }
 
+/** Kolory brandingu z opcji generatora (podzbiór `PlayerCodeOptions`). */
+export type PlayerBrandColors = Pick<
+  PlayerCodeOptions,
+  "brandColor" | "brandIconColor" | "brandProgressColor" | "brandPlayBgColor" | "brandSkipBgColor"
+>;
+
+/**
+ * Zmienne CSS `--bgs-*` kontenera playera dla podanych kolorów, w kolejności zapisu w atrybucie `style`.
+ * Jedno źródło dla generatora i dla podglądu w dialogu osadzania: podgląd podmienia same zmienne
+ * w działającej ramce (bez przeładowania playera), więc wartości muszą być dokładnie te same co w snippecie.
+ */
+export function playerBrandVars(colors: PlayerBrandColors): Array<[string, string]> {
+  const iconColor = cssColor(colors.brandIconColor, "#ffffff");
+  const progressColor = cssColor(colors.brandProgressColor, "#ffffff");
+  const barColor = cssColor(colors.brandColor, "#16a34a");
+  return [
+    ["--bgs-bar", barColor],
+    ["--bgs-ic", iconColor],
+    ["--bgs-pg", progressColor],
+    ["--bgs-pb", cssColor(colors.brandPlayBgColor, "rgba(22,163,74,0.8)")],
+    ["--bgs-sb", cssColor(colors.brandSkipBgColor, "rgba(0,0,0,0.45)")],
+    // Wąski player ma ciemny gradient zamiast paska w kolorze marki — ikony i postęp muszą być na nim czytelne (U2, U19).
+    ["--bgs-ni", onDark(iconColor, "#fff")],
+    ["--bgs-np", onDark(progressColor, onDark(barColor, "#fff"))],
+  ];
+}
+
+/**
+ * Snippet bez wartości zmiennych `--bgs-*` — do sprawdzenia, czy dwa snippety różnią się tylko kolorami
+ * (wtedy podgląd nie musi przeładowywać ramki).
+ */
+export function stripPlayerBrandVars(code: string): string {
+  return code.replace(/--bgs-[a-z]{2,3}:[^;"]*/g, "");
+}
+
 export function generatePlayerCode(options: PlayerCodeOptions): string {
   const uid = options.uid && /^[a-zA-Z][\w-]*$/.test(options.uid) ? options.uid : newPlayerUid();
   const p = `#${uid}`;
@@ -393,19 +439,9 @@ export function generatePlayerCode(options: PlayerCodeOptions): string {
   // Wyśrodkowanie tylko tam, gdzie limit może zwęzić player względem kontenera; stały rozmiar poziomy zostaje przy lewej krawędzi.
   const widthCss = `width:${base};width:min(${base},${heightCap});${portrait || !fixed ? "margin-left:auto;margin-right:auto;" : ""}`;
 
-  const iconColor = cssColor(options.brandIconColor, "#ffffff");
-  const progressColor = cssColor(options.brandProgressColor, "#ffffff");
-  const barColor = cssColor(options.brandColor, "#16a34a");
-  const vars = [
-    `--bgs-bar:${barColor}`,
-    `--bgs-ic:${iconColor}`,
-    `--bgs-pg:${progressColor}`,
-    `--bgs-pb:${cssColor(options.brandPlayBgColor, "rgba(22,163,74,0.8)")}`,
-    `--bgs-sb:${cssColor(options.brandSkipBgColor, "rgba(0,0,0,0.45)")}`,
-    // Wąski player ma ciemny gradient zamiast paska w kolorze marki — ikony i postęp muszą być na nim czytelne (U2, U19).
-    `--bgs-ni:${onDark(iconColor, "#fff")}`,
-    `--bgs-np:${onDark(progressColor, onDark(barColor, "#fff"))}`,
-  ].join(";");
+  const vars = playerBrandVars(options)
+    .map(([name, value]) => `${name}:${value}`)
+    .join(";");
   const rootStyle = `position:relative;${widthCss}max-width:100%;aspect-ratio:${arW}/${arH};background:#000;border-radius:8px;overflow:hidden;font-family:sans-serif;direction:ltr;${vars}`;
 
   // --- poster (F0.1, F0.10) ---
@@ -444,6 +480,15 @@ export function generatePlayerCode(options: PlayerCodeOptions): string {
   const audioUrl = safeUrl(options.audioTrackUrl);
   const audioHtml = audioUrl ? `<audio class="bgs-a" src="${escapeHtml(audioUrl)}" preload="none"></audio>` : "";
 
+  const vsl = buildVslParts(options.vsl, {
+    uid,
+    videoId: options.videoId,
+    title,
+    supabaseUrl: options.supabaseUrl,
+    preview: options.vslPreview === true,
+    cssColor,
+  });
+
   const config = {
     id: uid,
     hls: hlsSrc,
@@ -457,15 +502,20 @@ export function generatePlayerCode(options: PlayerCodeOptions): string {
     mw: fixed ? "" : portrait ? `min(${FALLBACK_MIN_WIDTH}px,${heightCap})` : `${FALLBACK_MIN_WIDTH}px`,
     pw: posterCssWidth,
     t: TEXTS,
+    ...(vsl ? { vsl: vsl.config } : {}),
   };
 
   const ariaLabel = escapeHtml(title ? `Odtwarzacz wideo: ${title}` : "Odtwarzacz wideo");
   const t = (s: string) => escapeHtml(s);
   const padPercent = +((arH / arW) * 100).toFixed(4);
 
+  // Otoczka tylko pod CTA: przycisk staje pod playerem, a układ strony hosta nadal widzi jeden element.
+  const wrapWidth = fixed && !portrait ? base : "100%";
+
   return [
+    vsl?.wrap ? `<div class="bgs-wrap" style="width:${wrapWidth};max-width:100%">` : "",
     `<div id="${uid}" class="bgs-player" role="region" aria-label="${ariaLabel}" style="${escapeHtml(rootStyle)}">`,
-    `<style>${playerCss(p, posterFit, padPercent)}</style>`,
+    `<style>${playerCss(p, posterFit, padPercent)}${vsl ? vsl.css : ""}</style>`,
     `<video class="bgs-v" playsinline webkit-playsinline preload="none"${audioHtml ? " muted" : ""}></video>`,
     audioHtml,
     posterHtml,
@@ -485,8 +535,9 @@ export function generatePlayerCode(options: PlayerCodeOptions): string {
     `<div class="bgs-mw bgs-qw" style="display:none"><button type="button" class="bgs-b bgs-qb" aria-label="${t("Jakość")}" aria-haspopup="true" aria-expanded="false">Auto</button><div class="bgs-m bgs-qm" role="menu"></div></div>`,
     `<button type="button" class="bgs-b bgs-fs" aria-label="${t("Pełny ekran")}">${svgStroke(ICON.fullscreen, 18)}</button>`,
     `</div>`,
-    `<script>(function(C){\n${PLAYER_RUNTIME}\n})(${toScriptJson(config)});</script>`,
+    `<script>(function(C){\n${PLAYER_RUNTIME}${vsl ? `\n${VSL_RUNTIME}` : ""}\n})(${toScriptJson(config)});</script>`,
     `</div>`,
+    vsl?.wrap ? `</div>` : "",
   ]
     .filter(Boolean)
     // Bez znaków nowej linii między elementami: edytory CMS (np. wpautop) nie wstrzykną <br>/<p> do środka playera.
