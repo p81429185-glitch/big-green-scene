@@ -2213,9 +2213,9 @@ describe("runtime — kontrolki, dotyk, pasek postępu (F0.7, T-12, T-13)", () =
     startPlaying(p);
     const realMatches = Element.prototype.matches;
     let keyboard = true;
-    Element.prototype.matches = function (sel: string) {
+    Element.prototype.matches = function (sel: string): boolean {
       return sel === ":focus-visible" ? keyboard && this === document.activeElement : realMatches.call(this, sel);
-    };
+    } as unknown as typeof Element.prototype.matches;
     try {
       p.q("mu").focus();
       expect(p.has("on")).toBe(true);
@@ -2233,10 +2233,10 @@ describe("runtime — kontrolki, dotyk, pasek postępu (F0.7, T-12, T-13)", () =
     const p = mount();
     startPlaying(p);
     const realMatches = Element.prototype.matches;
-    Element.prototype.matches = function (sel: string) {
+    Element.prototype.matches = function (sel: string): boolean {
       if (sel === ":focus-visible") throw new SyntaxError("unsupported");
       return realMatches.call(this, sel);
-    };
+    } as unknown as typeof Element.prototype.matches;
     try {
       p.q("mu").focus();
       vi.advanceTimersByTime(3000);
