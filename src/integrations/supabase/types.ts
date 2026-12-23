@@ -28,6 +28,7 @@ export type Database = {
           updated_at: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           font_family?: string
@@ -63,6 +64,7 @@ export type Database = {
           name: string
           parent_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -91,6 +93,7 @@ export type Database = {
           email: string | null
           id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           email?: string | null
@@ -109,6 +112,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: string
           role: Database["public"]["Enums"]["app_role"]
@@ -129,6 +133,7 @@ export type Database = {
           title: string
           video_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -162,6 +167,7 @@ export type Database = {
           updated_at: string
           video_id: string
         }
+        ComputedFields: never
         Insert: {
           allowed_domains?: string[]
           created_at?: string
@@ -197,6 +203,7 @@ export type Database = {
           viewer_session: string
           watch_duration_seconds: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -218,6 +225,33 @@ export type Database = {
             foreignKeyName: "video_views_video_id_fkey"
             columns: ["video_id"]
             isOneToOne: false
+            referencedRelation: "videos"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      video_vsl_settings: {
+        Row: {
+          settings: NonNullable<Json>
+          updated_at: string
+          video_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          settings?: NonNullable<Json>
+          updated_at?: string
+          video_id: string
+        }
+        Update: {
+          settings?: NonNullable<Json>
+          updated_at?: string
+          video_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "video_vsl_settings_video_id_fkey"
+            columns: ["video_id"]
+            isOneToOne: true
             referencedRelation: "videos"
             referencedColumns: ["id"]
           },
@@ -245,6 +279,7 @@ export type Database = {
           title: string
           transcription: string | null
         }
+        ComputedFields: never
         Insert: {
           aspect_ratio?: string | null
           audio_track_path?: string | null
@@ -297,6 +332,72 @@ export type Database = {
           },
         ]
       }
+      vsl_sessions: {
+        Row: {
+          created_at: string
+          cta_clicked: boolean
+          cta_shown: boolean
+          device: string
+          duration: number
+          finished: boolean
+          host: string
+          played: boolean
+          session_id: string
+          unmuted: boolean
+          updated_at: string
+          utm_campaign: string
+          utm_source: string
+          video_id: string
+          visitor_id: string
+          watched: unknown
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          cta_clicked?: boolean
+          cta_shown?: boolean
+          device?: string
+          duration?: number
+          finished?: boolean
+          host?: string
+          played?: boolean
+          session_id: string
+          unmuted?: boolean
+          updated_at?: string
+          utm_campaign?: string
+          utm_source?: string
+          video_id: string
+          visitor_id?: string
+          watched?: unknown
+        }
+        Update: {
+          created_at?: string
+          cta_clicked?: boolean
+          cta_shown?: boolean
+          device?: string
+          duration?: number
+          finished?: boolean
+          host?: string
+          played?: boolean
+          session_id?: string
+          unmuted?: boolean
+          updated_at?: string
+          utm_campaign?: string
+          utm_source?: string
+          video_id?: string
+          visitor_id?: string
+          watched?: unknown
+        }
+        Relationships: [
+          {
+            foreignKeyName: "vsl_sessions_video_id_fkey"
+            columns: ["video_id"]
+            isOneToOne: false
+            referencedRelation: "videos"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
@@ -308,6 +409,29 @@ export type Database = {
           _user_id: string
         }
         Returns: boolean
+      }
+      vsl_stats: {
+        Args: { p_from: string; p_to: string; p_video_id: string }
+        Returns: Json
+      }
+      vsl_track_merge: {
+        Args: {
+          p_cta_clicked: boolean
+          p_cta_shown: boolean
+          p_device: string
+          p_duration: number
+          p_finished: boolean
+          p_host: string
+          p_played: boolean
+          p_session_id: string
+          p_unmuted: boolean
+          p_utm_campaign: string
+          p_utm_source: string
+          p_video_id: string
+          p_visitor_id: string
+          p_watched: string
+        }
+        Returns: string
       }
     }
     Enums: {
@@ -327,12 +451,12 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -356,11 +480,11 @@ export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -381,11 +505,11 @@ export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -406,11 +530,11 @@ export type Enums<
   DefaultSchemaEnumNameOrOptions extends
     | keyof DefaultSchema["Enums"]
     | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaEnumNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -423,11 +547,11 @@ export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
     | keyof DefaultSchema["CompositeTypes"]
     | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never = never,
+    : never) = never,
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
